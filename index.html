@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Expert Camera</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+<meta name="claude:search" content="A phone-style camera app with Photo, Pro and Astro modes. Adjust shutter speed, ISO, white balance and focus where the camera allows, and stack frames to photograph stars or star trails. Black screen with a red night-vision option. Also known as a manual or astrophotography camera.">
+<style>
+:root{--bg:#000;--ink:#f4f4f4;--dim:#a0a0a0;--panel:#1a1a1a;--on:#ffd23f;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.3 system-ui,sans-serif;-webkit-tap-highlight-color:transparent;user-select:none}
+#app{position:relative;display:flex;flex-direction:column;height:100%;max-width:520px;margin:0 auto}
+#app.red:after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:#f00;mix-blend-mode:multiply;pointer-events:none;z-index:5}
+button,select{font:inherit;color:var(--ink);background:none;border:0;border-radius:22px;min-height:44px;padding:6px 14px}
+select{background:var(--panel)}
+.row{display:flex;justify-content:space-around;align-items:center;padding:2px 8px}
+.chips{display:flex;overflow-x:auto}
+.chips button{flex:none}
+.on,[aria-pressed="true"]{color:var(--on)}
+#view{position:relative;flex:1;min-height:140px;overflow:hidden}
+video{position:absolute;width:100%;height:100%;object-fit:contain}
+#grid{position:absolute;pointer-events:none;background:linear-gradient(90deg,transparent 33.1%,#fff7 33.3%,transparent 33.6%,transparent 66.4%,#fff7 66.6%,transparent 66.9%),linear-gradient(transparent 33.1%,#fff7 33.3%,transparent 33.6%,transparent 66.4%,#fff7 66.6%,transparent 66.9%)}
+#go{position:absolute;top:45%;left:50%;transform:translateX(-50%);background:var(--panel);white-space:nowrap}
+#count{position:absolute;top:35%;width:100%;text-align:center;font-size:90px;text-shadow:0 0 10px #000;pointer-events:none}
+#msg{color:var(--dim);text-align:center;margin:4px 10px;min-height:2.6em}
+#slide{padding:0 16px;text-align:center}
+input{width:100%;height:34px;accent-color:var(--on)}
+#shoot{width:74px;height:74px;border-radius:50%;background:#fff;border:4px solid #000;box-shadow:0 0 0 3px #fff;padding:0}
+#shoot.busy{background:#e33;border-radius:22px}
+#thumb,#flip{width:54px;height:54px;border-radius:50%;background:var(--panel) center/cover;padding:0;font-size:13px}
+#review{position:absolute;top:0;right:0;bottom:0;left:0;background:var(--bg);display:flex;flex-direction:column;z-index:4}
+#big{flex:1;min-height:0;object-fit:contain;width:100%}
+</style>
+</head>
+<body>
+<div id="app">
+<div class="row">
+<button id="timer">Timer off</button><button id="gridb" aria-pressed="false">Grid</button><button id="torch" aria-pressed="false" hidden>Torch</button><button id="night" aria-pressed="false">Night red</button>
+</div>
+<div id="view"><video id="v" playsinline muted></video><div id="grid" hidden></div><div id="count"></div><button id="go">Start camera</button></div>
+<div id="pro" hidden><div id="slide" hidden><output id="val"></output><input id="range" type="range" aria-label="Adjust setting"></div><div id="chips" class="chips"></div></div>
+<div id="astro" class="row" hidden>
+<select id="kind" aria-label="Astro type"><option value="stars">Stars</option><option value="trails">Star trails</option></select>
+<select id="len" aria-label="Length"></select>
+<select id="gain" aria-label="Brightness"><option value="1">1× bright</option><option value="2" selected>2× bright</option><option value="4">4× bright</option></select>
+</div>
+<p id="msg" role="status">Tap Start camera.</p>
+<div class="row" id="modes"><button data-m="photo" class="on">Photo</button><button data-m="pro">Pro</button><button data-m="astro">Astro</button></div>
+<div class="row" style="padding:8px 8px 14px"><button id="thumb" aria-label="Last photo"></button><button id="shoot" aria-label="Take photo"></button><button id="flip">Flip</button></div>
+<div id="review" hidden><img id="big" alt="Your last photo"><div class="row"><button id="close">Back</button><button id="save" class="on">Save photo</button></div></div>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)};
+var v=$('v'),stream,track,caps={},vals={},manual={},mode='photo',facing='environment',timer=0,busy=false,halt=false,blob,url,dl=null,pick;
+var NAMES={exposureTime:'Shutter',iso:'ISO',exposureCompensation:'EV',colorTemperature:'WB',focusDistance:'Focus',zoom:'Zoom',brightness:'Brightness',contrast:'Contrast',saturation:'Color',sharpness:'Sharpness'};
+var MODEOF={exposureTime:'exposureMode',iso:'exposureMode',colorTemperature:'whiteBalanceMode',focusDistance:'focusMode'};
+if(window.claude)window.claude.use('downloads').then(function(d){dl=d});
+function say(t){$('msg').textContent=t}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
+function has(k){var r=caps[k];return !!r&&r.max>r.min}
+function fmt(k,x){
+ if(k==='exposureTime'){var s=x/10000;return s<1?'1/'+Math.round(1/s)+' s':s.toFixed(1)+' s'}
+ if(k==='colorTemperature')return Math.round(x)+' K';
+ return String(Math.round(x*100)/100);
+}
+function stop(){halt=true;if(stream)stream.getTracks().forEach(function(t){t.stop()});stream=track=null;caps={};$('go').hidden=false}
+async function start(){
+ stop();
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:4096},height:{ideal:2160}}});
+  v.srcObject=stream;await v.play();
+ }catch(e){stop();say(e.name==='NotFoundError'?'No camera found on this device.':'Camera didn’t start. If you just tapped Allow, tap Start camera again. Otherwise open this link in Chrome, not inside the Claude app.');return}
+ track=stream.getVideoTracks()[0];$('go').hidden=true;
+ v.style.transform=facing==='user'?'scaleX(-1)':'';
+ say('Getting ready…');
+ await sleep(800);
+ if(!track)return;
+ caps=track.getCapabilities?track.getCapabilities():{};
+ vals=Object.assign({},track.getSettings?track.getSettings():{});
+ manual={};pick=null;$('torch').hidden=!caps.torch;$('torch').setAttribute('aria-pressed','false');
+ setMode(mode);
+}
+async function apply(o){
+ if(!track)return;
+ Object.assign(manual,o);
+ try{await track.applyConstraints({advanced:[manual]})}catch(e){say('This camera refused that setting.')}
+}
+function auto(){
+ var o={};['exposureMode','focusMode','whiteBalanceMode'].forEach(function(m){if(caps[m]&&caps[m].indexOf('continuous')>-1)o[m]='continuous'});
+ if(manual.zoom)o.zoom=manual.zoom;
+ manual={};apply(o);
+}
+function chips(){
+ var box=$('chips');box.textContent='';$('slide').hidden=true;
+ function add(t,fn,on){var b=document.createElement('button');b.textContent=t;b.onclick=fn;if(on)b.className='on';box.appendChild(b)}
+ Object.keys(NAMES).filter(has).forEach(function(k){add(NAMES[k],function(){pick=k;chips()},pick===k)});
+ if(!box.children.length){say('This camera offers no manual controls to web apps.');return}
+ add('Auto',function(){pick=null;auto();chips();say('Back to automatic.')});
+ if(!pick||!has(pick)){say('Tap a setting to adjust it.');return}
+ var k=pick,r=caps[k],i=$('range'),log=r.min>0&&r.max/r.min>50,cur=vals[k]!==undefined?vals[k]:r.min;
+ i.min=log?0:r.min;i.max=log?1000:r.max;i.step=log?1:(r.step||(r.max-r.min)/100);
+ i.value=log?1000*Math.log(cur/r.min)/Math.log(r.max/r.min):cur;
+ $('val').textContent=NAMES[k]+' '+fmt(k,cur);$('slide').hidden=false;say('');
+ i.oninput=function(){
+  var x=log?r.min*Math.pow(r.max/r.min,i.value/1000):+i.value,o={};
+  o[k]=vals[k]=x;if(MODEOF[k])o[MODEOF[k]]='manual';
+  $('val').textContent=NAMES[k]+' '+fmt(k,x);apply(o);
+ };
+}
+function preset(){
+ var o={},done=[];
+ [['exposureTime',1e9],['iso',1600],['focusDistance',1e9],['colorTemperature',4000]].forEach(function(p){
+  var k=p[0];if(!has(k))return;
+  var x=Math.min(caps[k].max,Math.max(caps[k].min,p[1]));
+  o[k]=vals[k]=x;o[MODEOF[k]]='manual';done.push(NAMES[k]+' '+fmt(k,x));
+ });
+ apply(o);
+ say(done.length?'Set '+done.join(', ')+'. Use a tripod.':'Manual settings are locked on this camera. Stacking still works; use a tripod.');
+}
+function lengths(){
+ var list=$('kind').value==='trails'?[[60,'1 min'],[300,'5 min'],[900,'15 min']]:[[15,'15 frames'],[30,'30 frames'],[60,'60 frames']];
+ $('len').textContent='';
+ list.forEach(function(a){$('len').add(new Option(a[1],a[0]))});
+ $('len').selectedIndex=1;
+}
+function setMode(m){
+ if(busy)return;
+ mode=m;
+ Array.prototype.forEach.call($('modes').children,function(b){b.className=b.dataset.m===m?'on':''});
+ $('pro').hidden=m!=='pro';$('astro').hidden=m!=='astro';
+ if(!track)return;
+ if(m==='photo'){auto();say('')}else if(m==='pro')chips();else preset();
+}
+function toJpeg(c){return new Promise(function(r){c.toBlob(r,'image/jpeg',.95)})}
+async function single(){
+ if(window.ImageCapture){try{return await new ImageCapture(track).takePhoto()}catch(e){}}
+ var c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+ return toJpeg(c);
+}
+function nextFrame(ms){return new Promise(function(r){setTimeout(function(){if(v.requestVideoFrameCallback){v.requestVideoFrameCallback(function(){r()});setTimeout(r,2000)}else r()},ms)})}
+async function stack(){
+ var trails=$('kind').value==='trails',n=+$('len').value,gain=+$('gain').value;
+ var s=Math.min(1,1920/Math.max(v.videoWidth,v.videoHeight)),w=Math.round(v.videoWidth*s),h=Math.round(v.videoHeight*s);
+ var c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d',{willReadFrequently:true});
+ var sum=new Float32Array(w*h*4),got=0,wait=trails?1000:Math.max(100,(manual.exposureTime||0)/10),lock=null;
+ try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+ while(got<n&&!halt&&track){
+  await nextFrame(wait);
+  x.drawImage(v,0,0,w,h);var d=x.getImageData(0,0,w,h).data;
+  if(trails){for(var i=0;i<d.length;i++)if(d[i]>sum[i])sum[i]=d[i]}else{for(var a=0;a<d.length;a++)sum[a]+=d[a]}
+  got++;say('Frame '+got+' of '+n+'. Keep still. Tap the shutter to finish early.');
+ }
+ if(lock)lock.release();
+ if(!got)return null;
+ var out=x.createImageData(w,h),f=gain/(trails?1:got);
+ for(var j=0;j<sum.length;j++)out.data[j]=j%4===3?255:sum[j]*f;
+ x.putImageData(out,0,0);
+ return toJpeg(c);
+}
+$('shoot').onclick=async function(){
+ if(!track){start();return}
+ if(busy){halt=true;return}
+ busy=true;halt=false;this.classList.add('busy');
+ for(var t=timer||(mode==='astro'?3:0);t>0&&!halt;t--){$('count').textContent=t;await sleep(1000)}
+ $('count').textContent='';
+ var b=null;
+ if(!halt&&track){try{b=await(mode==='astro'?stack():single())}catch(e){}}
+ busy=false;this.classList.remove('busy');
+ if(!b){say(halt?'Cancelled.':'The photo failed. Try again.');return}
+ blob=b;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);
+ $('big').src=url;$('thumb').style.backgroundImage='url('+url+')';
+ say('Tap the round thumbnail to view and save.');
+};
+function toggle(b){var on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on);return on}
+function fit(){
+ var box=$('view'),g=$('grid'),s=Math.min(box.clientWidth/v.videoWidth,box.clientHeight/v.videoHeight)||0,w=v.videoWidth*s,h=v.videoHeight*s;
+ g.style.width=w+'px';g.style.height=h+'px';g.style.left=(box.clientWidth-w)/2+'px';g.style.top=(box.clientHeight-h)/2+'px';
+}
+if(window.ResizeObserver)new ResizeObserver(fit).observe($('view'));
+v.addEventListener('resize',fit);
+$('go').onclick=start;
+$('flip').onclick=function(){if(busy)return;facing=facing==='user'?'environment':'user';start()};
+$('timer').onclick=function(){timer=timer===0?3:timer===3?10:0;this.textContent=timer?'Timer '+timer+' s':'Timer off'};
+$('gridb').onclick=function(){$('grid').hidden=!toggle(this);fit()};
+$('torch').onclick=function(){apply({torch:toggle(this)})};
+$('night').onclick=function(){$('app').classList.toggle('red',toggle(this))};
+Array.prototype.forEach.call($('modes').children,function(b){b.onclick=function(){setMode(b.dataset.m)}});
+$('kind').onchange=lengths;lengths();
+$('thumb').onclick=function(){if(blob&&!busy)$('review').hidden=false};
+$('close').onclick=function(){$('review').hidden=true};
+$('save').onclick=function(){
+ var name='photo-'+Date.now()+(blob.type==='image/png'?'.png':'.jpg');
+ if(dl){dl.save({filename:name,data:blob}).catch(function(){$('save').textContent='Not saved, try again'});return}
+ if(window.claude){$('save').textContent='Press and hold the photo to save';return}
+ var a=document.createElement('a');a.href=url;a.download=name;a.click();
+};
+window.addEventListener('pagehide',stop);
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
+</body>
+</html>
